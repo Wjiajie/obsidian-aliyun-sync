@@ -39,7 +39,8 @@ export default class AliyunSyncPlugin extends Plugin {
         await this.saveSettings();
         this.setStatus(summary);
       },
-      (progress) => this.handleSyncProgress(progress)
+      (progress) => this.handleSyncProgress(progress),
+      async (text) => this.appendSyncLog(text)
     );
 
     this.statusEl = this.addStatusBarItem();
@@ -114,6 +115,24 @@ export default class AliyunSyncPlugin extends Plugin {
   private async saveJournal(journal: SyncJournalData): Promise<void> {
     this.journal = new SyncJournal(journal);
     await this.saveSettings();
+  }
+
+  private async appendSyncLog(text: string): Promise<void> {
+    try {
+      const adapter = this.app.vault.adapter;
+      const dir = ".obsidian-aliyun-sync";
+      const logPath = `${dir}/sync.log`;
+      if (!(await adapter.exists(dir))) {
+        await adapter.mkdir(dir);
+      }
+      const stat = await adapter.stat(logPath);
+      if (stat && stat.size > 1024 * 1024) {
+        await adapter.write(logPath, "");
+      }
+      await adapter.append(logPath, text);
+    } catch {
+      // Logging must never break sync.
+    }
   }
 
   private registerCommands(): void {

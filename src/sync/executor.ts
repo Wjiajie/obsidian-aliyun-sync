@@ -1,4 +1,4 @@
-import { decodeText, encodeText } from "../lib/hash";
+import { decodeText, encodeText, hashBuffer } from "../lib/hash";
 import { isMarkdownPath, normalizeVaultPath } from "../lib/path";
 import { createConflictArchivePath, mergeMarkdown } from "./conflict";
 import { checkDeleteProtection, checkDownloadProtection } from "./deleteProtection";
@@ -27,11 +27,13 @@ export class SyncExecutor {
     private readonly remote: RemoteAdapter,
     private readonly journal: SyncJournal,
     private readonly getSettings: () => AliyunSyncSettings,
-    private readonly reportProgress: (progress: SyncProgress) => void = () => undefined
+    private readonly reportProgress: (progress: SyncProgress) => void = () => undefined,
+    private readonly log: (message: string) => void = () => undefined
   ) {}
 
   async execute(plan: SyncPlan): Promise<SyncExecutionResult> {
     const settings = this.getSettings();
+    this.log(`execute start operations=${plan.operations.length}`);
     const historyCount = Object.keys(this.journal.records).length;
     const totalFiles = Math.max(historyCount, plan.operations.length);
     const deleteCheck = checkDeleteProtection(plan.operations, totalFiles, settings);
@@ -141,12 +143,17 @@ export class SyncExecutor {
       result.skipped++;
       return;
     }
+    this.log(`op start kind=${operation.kind} path=${JSON.stringify(operation.path)}`);
     await this.applyOperationWithRetry(operation, result);
     result.applied++;
+    this.log(`op ok kind=${operation.kind} path=${JSON.stringify(operation.path)}`);
   }
 
   private markOperationFailed(operation: SyncOperation, error: unknown, result: SyncExecutionResult): void {
     result.failed++;
+    this.log(
+      `op failed kind=${operation.kind} path=${JSON.stringify(operation.path)} error=${messageOf(error)}`
+    );
     if (error instanceof SyncVerificationError) {
       result.verificationFailures.push(error.failure);
       const quarantine = error.failure.quarantinePath
@@ -250,7 +257,14 @@ export class SyncExecutor {
           result.messages.push(`已保存云端冲突副本: ${archivePath}`);
         }
         const data = await this.local.read(operation.path);
+        const actualLocalHash = hashBuffer(data);
+        this.log(
+          `upload local path=${JSON.stringify(operation.path)} actualSize=${data.byteLength} actualHash=${actualLocalHash} planSize=${operation.local?.size ?? "none"} planHash=${operation.local?.hash ?? "none"} planMtime=${operation.local?.mtime ?? "none"}`
+        );
         const remote = await this.remote.write(operation.path, data, { mtime: operation.local?.mtime ?? Date.now() });
+        this.log(
+          `upload remote path=${JSON.stringify(operation.path)} remoteSize=${remote.size} remoteHash=${remote.hash ?? "none"} remoteMtime=${remote.mtime} remoteId=${remote.remoteId ?? "none"}`
+        );
         this.journal.markSynced(operation.path, operation.local, remote, isMarkdownPath(operation.path) ? decodeText(data) : undefined, settings.deviceId);
         break;
       }
