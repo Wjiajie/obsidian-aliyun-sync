@@ -1,57 +1,116 @@
-# Obsidian Aliyun Drive Sync
+# Obsidian 阿里云盘同步
 
-Aliyun Drive Sync keeps a local vault in sync with a selected folder in the personal Aliyun Drive cloud app. It uses the Aliyun Drive open file APIs through an OpenList refresh token flow, so it does not require the Aliyun Drive desktop client or a local mirrored folder.
+把当前 Obsidian 知识库同步到个人阿里云盘 App 中的指定云端文件夹。
 
-Core features:
+插件通过 OpenList refresh_token 流程获取阿里云盘 Open API 访问令牌，直接读写云端文件，不需要安装阿里云盘桌面客户端，也不需要本地镜像目录。
 
-- Two-way sync between local files and an Aliyun Drive cloud folder.
-- Incremental planning based on local state, remote state, sync history, and SHA-1 content hashes.
-- Automatic sync on startup, periodic intervals, and delayed sync after file changes.
-- Progress feedback in the status bar for scanning, planning, upload, download, metadata, and completion phases.
-- Configurable parallel transfers with retry behavior for transient network or rate-limit failures.
-- Conflict handling for Markdown files, with unresolved conflict copies stored inside the plugin metadata folder.
-- Delete protection to prevent unexpected large-scale deletion propagation.
-- Duplicate-folder protection for Aliyun Drive auto-renamed paths such as `Folder(1)` or `Folder(2)`.
+多台设备安装同一个插件、使用同一个阿里云盘账号并配置同一个云端目录后，可以通过手动同步在设备之间交换更新。
 
-Security notes:
+## 安全说明
 
-- The refresh token is stored only in the local plugin data.
-- The token is not uploaded to the remote sync folder and is not written into logs.
-- Back up important vaults before first use, and use a dedicated remote folder for each vault.
-
-把当前 Obsidian 知识库直接同步到个人阿里云盘 App 里的指定云端文件夹。
-
-这个项目不是把 vault 同步到本地阿里云盘客户端目录，而是通过阿里云盘开放接口读写云端文件。多台设备安装同一个插件、使用同一个阿里云盘账号，并配置同一个云端目录后，可以手动上传本地变更，也可以手动拉取另一台设备已经同步到云端的更新。
+- `refresh_token` 只保存在本地 Obsidian 插件数据中。
+- `refresh_token` 不会上传到云端同步目录，也不会写入同步日志。
+- 首次使用前建议备份重要 vault，并为每个 vault 使用独立的云端目录。
 
 ## 背景
 
-阿里云盘个人开发者应用申请已经暂停，自建 OAuth 应用这条路对个人用户不稳定。因此当前版本采用 OpenList refresh_token 模式：
+阿里云盘个人开发者应用申请已经暂停，自建 OAuth 应用对个人用户不够稳定。因此当前版本采用 OpenList refresh_token 模式：
 
 1. 通过 OpenList Token 获取工具扫码授权个人阿里云盘。
 2. 把 `refresh_token` 填入插件设置页。
 3. 插件通过可配置的 OpenList 续期接口换取访问令牌。
-4. 后续文件同步仍然走阿里云盘开放接口。
+4. 后续文件同步走阿里云盘开放接口。
 
-`refresh_token` 等同于长期登录凭证。插件只保存到本地 Obsidian 插件数据中，不会写入云端元数据，也不会写入日志。安全要求更高时，建议自建 OpenList APIPages 续期接口。
+`refresh_token` 等同于长期登录凭证。插件只保存到本地插件数据中，不会写入云端元数据或日志。安全要求更高时，建议自建 OpenList APIPages 续期接口。
 
 ## 核心功能
 
-- 双向同步：把当前 Obsidian vault 同步到阿里云盘指定云端文件夹。
-- 多设备同步：另一台设备安装插件并配置同一云端目录后，可以拉取已上传的更新。
-- 增量同步：基于本地状态、云端状态和同步历史生成计划，不会每次从头传输。
-- 内容校验：使用 SHA-1 内容 hash 判断文件是否真正变化，减少仅靠时间戳导致的误判。
-- 手动同步：所有云端同步都由人工触发（设置页按钮、命令面板或侧边栏图标），不做启动或定时自动同步，减少阿里云盘请求频率。
-- 本地索引缓存：监听文件变化并延迟（默认 1 秒，可配置）更新 `.obsidian-aliyun-sync/local-manifest.json`；同步时优先复用缓存 hash，只对变化文件重新读取校验。
-- 云端 manifest：每台设备写独立的 `.obsidian-aliyun-sync/manifests/<deviceId>.json`，同步时合并读取，正常同步不再递归列出所有云端目录；异常时自动回退全量扫描。
-- 本地优先：提供一次性的“以本地为准同步”，只推送本地内容到云端，用于恢复云端误删，不会删除本地文件。
-- 进度显示：状态栏显示扫描、规划、上传、下载等大体进度和当前文件。
-- 并行传输：支持配置并行上传/下载数量，遇到限流或网络波动会自动降并发重试。
-- 冲突处理：Markdown 文件可尝试三方合并；无法安全处理的冲突会保留到插件内部冲突目录。
-- 下载校验：云端内容写入本地前会校验 SHA-1 和文件大小；校验失败会隔离异常文件、跳过写入并弹窗提示。
-- 同步日志：每次同步会写入本地 `.obsidian-aliyun-sync/sync.log`，记录扫描、计划、hash 和错误信息，不包含 token。
-- 删除保护：支持删除同步，但会按最大删除数量和删除比例拦截异常的大规模删除。
-- 防重复目录：修复并行上传时云盘自动生成 `文件夹(1)`、`文件夹(2)` 的问题；历史上已经产生的自动重名副本也会被识别并跳过，避免再次拉回本地或继续上传。
-- Obsidian 集成：提供设置页、状态栏进度和左侧栏手动同步图标。
+- **双向同步**：把 Obsidian vault 同步到阿里云盘指定云端文件夹。
+- **多设备同步**：使用同一云端目录并在每台设备手动触发同步。
+- **手动触发**：所有云端同步都由人工触发，不再做启动、定时或保存后自动同步。
+- **本地索引缓存**：监听本地文件变化，延迟（默认 1 秒，可配置）更新本地 manifest，同步时复用缓存的 SHA-1。
+- **云端 manifest**：每台设备维护独立的云端 manifest，正常同步不再递归列出所有云端目录。
+- **异常回退**：manifest 缺失、损坏或与云端实际状态不一致时，自动回退全量扫描并重新核实。
+- **下载校验**：云端内容写入本地前校验 SHA-1 和文件大小；异常内容隔离并弹窗提示。
+- **冲突处理**：Markdown 尝试三方合并；无法安全合并时保留冲突副本。
+- **删除保护**：按最大删除数量和删除比例拦截异常的大规模删除。
+- **本地优先同步**：提供一次性的“以本地为准同步”，用于恢复云端误删。
+- **同步日志**：记录扫描、计划、上传前后的 hash、错误和回退原因。
+- **防重复目录**：识别并跳过云盘自动生成的 `文件夹(1)`、`文件夹(2)` 等重名副本。
+- **Obsidian 集成**：设置页、状态栏进度、侧边栏同步图标和命令面板命令。
+
+## 新老架构对比
+
+### 老架构
+
+```text
+手动/自动触发同步
+  -> 扫描本地：读取全部本地文件并重新计算 SHA-1
+  -> 递归列出云端：每个目录发一次 list 请求，按 350ms 队列串行
+  -> 使用本地 journal 作为上次同步基准
+  -> 生成计划并上传/下载
+  -> 每轮重写云端 meta.json
+```
+
+特点：
+
+- 支持启动后自动检查、定时同步、保存后延迟同步。
+- 本地每次同步都全量读取文件计算 hash。
+- 云端每次同步都从根目录递归列出所有目录和文件。
+- 多设备共享同一个本地同步基准逻辑，但没有云端索引。
+- 下载内容没有强制 hash 校验。
+- 每轮同步末尾都会重写 `.obsidian-aliyun-sync/meta.json`。
+
+### 新架构
+
+```text
+手动触发同步
+  -> 读取所有设备的云端 manifest 并合并
+  -> 读取本地 manifest 缓存，只重新 hash 变化文件
+  -> 上传/删除前按路径核实云端真实状态
+  -> 生成同步计划
+  -> 执行上传、下载、合并、删除
+  -> 仅把本轮实际云端变更写回本设备 manifest
+  -> 下载文件写入前校验 size + SHA-1
+```
+
+特点：
+
+- 移除所有自动同步配置和自动触发，只保留手动同步。
+- 本地文件变化通过延迟任务更新本地 manifest，不触发云端请求。
+- 云端 manifest 按设备拆分，写入时不会覆盖其他设备。
+- 读取时按路径取 `updatedAt` 最新的记录，删除使用 tombstone。
+- 正常同步不再递归列出云端全部目录。
+- manifest 缺失、损坏或校验不一致时自动回退全量扫描。
+- 上传、删除、合并等操作前会按路径核实云端状态。
+- 下载校验失败不写本地，异常文件隔离到 `.obsidian-aliyun-sync/quarantine/`。
+- 无变化时不再重写云端 manifest 或旧的 `meta.json`。
+
+### 优劣势对比
+
+| 维度 | 老架构 | 新架构 |
+|---|---|---|
+| 同步触发 | 启动、定时、保存后自动同步，容易触发阿里云盘限流 | 仅人工触发，减少无效请求 |
+| 本地扫描 | 每次全量读取文件计算 SHA-1 | manifest 命中时只检查 size + mtime，变化文件才重新 hash |
+| 云端扫描 | 每次递归列出所有云端目录，目录多时很慢 | 正常读取并合并 manifest；异常时回退全量扫描 |
+| 正常同步耗时 | 随目录数和文件总大小增长明显 | 主要取决于 manifest 文件读取数量 |
+| 多设备 | 依赖各自本地 journal | 每设备独立 manifest，合并时按路径更新时间取最新 |
+| 数据校验 | 下载内容直接写入本地 | 写入前校验 size + SHA-1，失败隔离并提示 |
+| 重复上传 | 基准状态异常时可能反复上传 | 本地和云端一致时转为 `adopt`，并记录实际上传 hash |
+| 删除传播 | 直接执行删除 | 保留 tombstone、删除保护，并在操作前核实云端 |
+| 错误恢复 | 单个操作失败容易中断整轮或丢失进度 | 单操作失败记录后继续；manifest 异常自动全量核实 |
+| 复杂度 | 较低 | 较高：需要维护本地/云端 manifest、合并规则和回退逻辑 |
+| 首次成本 | 每次都很慢 | 首次或重建 manifest 仍需全量扫描，之后才快 |
+| 自动同步能力 | 支持 | 不再支持，需要用户手动点击同步 |
+| 外部修改感知 | 每轮全量扫描都能发现 | 依赖操作前路径核实、定期重建或异常回退 |
+
+### 新架构的注意事项
+
+- 第一次安装、换设备、删除云端 manifest 或执行“重建云端 manifest”时，仍需要一次全量扫描。
+- 如果直接在阿里云盘 App 中修改文件，manifest 可能暂时过期；插件会在上传/删除前核实目标路径，发现不一致时回退全量扫描。
+- 多设备共用同一个云端目录时，每台设备会生成自己的 `manifests/<deviceId>.json`，因此云端 manifest 数量会随设备数增加。
+- 当前 tombstone 会保留在设备 manifest 中，尚未做自动过期清理。
+- 自动同步已被移除，另一台设备的更新需要手动触发同步才能拉取。
 
 ## 安装
 
@@ -93,30 +152,128 @@ npm run build
 
 ## 同步策略
 
-插件每轮同步会扫描本地和云端文件列表，然后结合本地同步历史生成计划：
+每轮同步会结合以下状态生成计划：
+
+- 本地当前状态：本地 manifest 缓存或重新扫描结果
+- 云端当前状态：合并后的云端 manifest，异常时回退全量扫描
+- 上次同步基准：本地插件 `data.json` 中的 journal
+
+同步行为：
 
 - 本地新增或修改：上传到云端。
 - 云端新增或修改：下载到本地。
 - 两边都没变：跳过。
 - 两边内容相同但缺少历史记录：建立同步基准，不重复上传或下载。
-- 两边都修改了同一个 Markdown：尝试合并。
+- 两边都修改了同一个 Markdown：尝试三方合并。
 - 无法安全判断：保留冲突副本到 `.obsidian-aliyun-sync/conflicts/`。
+- 云端删除且本地未变化：传播删除到本地（受删除保护限制）。
+- 本地删除且云端未变化：传播删除到云端（受删除保护限制）。
 
 如果云端误删了本地仍然需要的文件或文件夹，可以执行 `以本地为准同步到云端（不删除本地）`：插件会把本地内容重新上传到云端，跳过本地不存在的路径，不删除本地或云端文件。
 
 首次遇到本地和云端同路径文件时，默认策略是“以较新文件为准”。如果两边大小一致但缺少可比较的 SHA-1 hash，会先记录同步基准，减少无意义上传或下载。
 
+## manifest 与缓存说明
+
+### 本地 manifest
+
+位置：
+
+```text
+<vault>/.obsidian-aliyun-sync/local-manifest.json
+```
+
+- 只存在于本地，不同步到云端。
+- 记录本地文件的路径、大小、mtime 和 SHA-1。
+- 监听文件新增、修改、删除、重命名，默认延迟 1 秒更新。
+- 延迟可在 `进阶配置 -> 本地索引更新延迟（秒）` 中配置。
+- 同步时 `size + mtime` 一致就复用缓存 hash；不一致才重新读取文件核实。
+
+### 云端 manifest
+
+位置：
+
+```text
+<云端同步文件夹>/.obsidian-aliyun-sync/manifests/<deviceId>.json
+```
+
+- 每台设备只写自己的 manifest，不覆盖其他设备。
+- 记录路径、类型、大小、mtime、hash、remoteId、更新时间、`updatedBy` 和删除标记。
+- 同步时读取所有设备的 manifest，并按路径取 `updatedAt` 最新的记录。
+- 删除使用 tombstone；较新的文件夹删除记录会覆盖更旧的子路径记录。
+- manifest 缺失、解析失败、文件 hash 不匹配或与云端实际状态不一致时，自动回退到全量扫描。
+
+手动重建命令：
+
+```text
+重建云端 manifest（全量扫描）
+```
+
+### 同步日志
+
+每次同步会写入：
+
+```text
+<vault>/.obsidian-aliyun-sync/sync.log
+```
+
+日志包含扫描数量、manifest 加载与合并、同步计划、上传前后的 hash、操作结果、错误和回退原因。日志不包含 `refresh_token` 或 `access_token`，但会包含文件路径，分享前可按需脱敏。日志超过 1 MB 会自动清空。
+
+## 冲突、校验与删除保护
+
+### 冲突处理
+
+- Markdown 文件尝试自动合并。
+- 无法安全合并时保留冲突标记。
+- 二进制文件或无法合并的文件，把冲突副本保存到云端：
+
+```text
+.obsidian-aliyun-sync/conflicts/
+```
+
+插件默认忽略以下冲突副本命名：
+
+```text
+*.conflict.*
+**/*.conflict.*
+*.sync-conflict-*
+**/*.sync-conflict-*
+```
+
+### 下载校验
+
+每次从云端读取文件后，写入本地或参与合并前会重新计算 SHA-1 并校验大小：
+
+- 校验失败不覆盖本地，也不更新该路径的同步基准。
+- 异常内容保存到本地隔离目录：
+
+```text
+.obsidian-aliyun-sync/quarantine/<时间>/<原路径>.bad
+```
+
+- 同步结束后弹窗列出失败路径、原因、期望/实际 hash 和隔离文件路径。
+- 下载期间本地文件被修改或删除时，也会跳过覆盖并提示。
+
+### 删除保护
+
+删除同步默认开启，但有保护阈值：
+
+- 超过最大删除数量或最大删除比例时，停止同步并提示。
+- 建议首次同步前备份 vault。
+- 不要把云端同步文件夹设为阿里云盘根目录。
+- 不要让多个不同 vault 共用同一个云端同步文件夹。
+
 ## 并行与重复目录保护
 
 早期版本在并行上传时，多个文件可能同时尝试创建同一个云端父目录；如果云端接口使用自动重命名，就会生成 `00_Inbox(1)`、`mental-models(2)` 这类真实目录。
 
-当前版本已经做了两层保护：
+当前版本做了以下保护：
 
-- 同一个云端目录路径只允许一个创建任务执行，其它并行任务会复用同一个结果。
+- 同一个云端目录路径只允许一个创建任务执行，其它并行任务复用结果。
 - 创建目录时使用拒绝重名策略，不接受云盘自动改名。
 - 扫描云端和本地时，如果同层已经存在原名，`xxx(1)`、`xxx(2)`、`xxx(1).md`、`(1).obsidian` 会被视为自动重名副本并跳过。
 
-如果你从旧版本升级，并且云端或本地已经存在这些重复目录，建议先确认里面没有独有内容，再手动清理云端重复目录；本地重复目录也可以清理后重新同步。
+如果从旧版本升级且云端或本地已经存在重复目录，建议先确认里面没有独有内容，再手动清理。
 
 ## 推荐设置
 
@@ -136,8 +293,15 @@ npm run build
 - 首次同步前先备份本地 vault。
 - 每个 vault 使用独立云端目录，避免多个知识库互相污染。
 - 如果准备清空云端重新测试，请先清空插件同步历史，但保留连接配置，避免把“云端为空”误判为云端删除。
-- 不建议一开始就同步完整 `.obsidian`，尤其是缓存、索引和第三方插件大文件。默认设置已经排除部分高风险路径。
+- 不建议一开始就同步完整 `.obsidian`，尤其是缓存、索引和第三方插件大文件。
 - 多设备同时使用时，尽量避免两台设备长期离线后同时修改同一个大文件。
+- 手动同步前确认另一台设备没有正在同步；目前没有云端同步锁。
+
+## 命令
+
+- `同步到阿里云盘`：正常双向同步。
+- `以本地为准同步到云端（不删除本地）`：只推送本地存在的路径，用于恢复云端误删。
+- `重建云端 manifest（全量扫描）`：忽略现有 manifest，强制全量扫描云端并重建本设备 manifest。
 
 ## 开发
 
@@ -149,7 +313,7 @@ npm run build
 npm audit --omit=dev
 ```
 
-当前测试覆盖同步计划、冲突处理、下载校验、删除保护、进度显示、设置迁移、OpenList 续期参数、执行器并发/失败跳过、SHA-1 内容判断和自动重名副本识别。
+当前测试覆盖同步计划、云端 manifest 合并与 tombstone、本地 manifest 缓存、下载校验、冲突处理、删除保护、进度显示、设置迁移、OpenList 续期参数、执行器并发/失败跳过、SHA-1 内容判断和自动重名副本识别。
 
 ## 文档
 
@@ -158,6 +322,6 @@ npm audit --omit=dev
 
 ## 当前状态
 
-当前版本是个人使用场景下的 MVP，已经具备基础双向同步、多设备同步、增量同步、进度反馈、并行传输、冲突处理、删除保护和重复目录防护能力。
+当前版本面向个人使用场景，已经具备手动双向同步、多设备同步、本地与云端 manifest 缓存、异常全量回退、下载校验、冲突处理、删除保护和重复目录防护能力。
 
 它仍建议在重要知识库上使用前先备份，并先用独立云端目录做小规模测试。
