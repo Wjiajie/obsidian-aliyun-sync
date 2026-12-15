@@ -7,16 +7,10 @@ import { CONFIG_DIR_TOKEN } from "../settings";
 import type { AliyunSyncSettings, LocalAdapter, LocalEntry, SyncEntity } from "../types";
 
 export class LocalVaultAdapter implements LocalAdapter {
-  private suppressUntil = 0;
-
   constructor(
     private readonly vault: Vault,
     private readonly getSettings: () => AliyunSyncSettings
   ) {}
-
-  isSuppressingEvents(): boolean {
-    return Date.now() < this.suppressUntil;
-  }
 
   async list(): Promise<LocalEntry[]> {
     const settings = this.getSettings();
@@ -67,7 +61,6 @@ export class LocalVaultAdapter implements LocalAdapter {
   async write(path: string, data: ArrayBuffer, mtime?: number): Promise<SyncEntity> {
     const clean = normalizeVaultPath(path);
     await this.ensureParent(clean);
-    this.suppressUntil = Date.now() + 3000;
     await this.vault.adapter.writeBinary(clean, data, mtime ? { mtime } : undefined);
     const stat = await this.vault.adapter.stat(clean);
     return {
@@ -81,8 +74,16 @@ export class LocalVaultAdapter implements LocalAdapter {
 
   async delete(path: string): Promise<void> {
     const clean = normalizeVaultPath(path);
-    if (await this.vault.adapter.exists(clean)) {
-      this.suppressUntil = Date.now() + 3000;
+    if (!clean) {
+      return;
+    }
+    const stat = await this.vault.adapter.stat(clean);
+    if (!stat) {
+      return;
+    }
+    if (stat.type === "folder") {
+      await this.vault.adapter.rmdir(clean, true);
+    } else {
       await this.vault.adapter.remove(clean);
     }
   }

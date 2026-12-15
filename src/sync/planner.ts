@@ -10,20 +10,27 @@ export function buildSyncPlan(
 ): SyncPlan {
   const localMap = mapByPath(locals);
   const remoteMap = mapByPath(remotes);
-  const scopes = normalizedPathSet(options.changedPaths);
-  const preferLocalScopes = normalizedPathSet(options.preferLocalPaths);
   const paths = Array.from(new Set<string>([
     ...Object.keys(localMap),
     ...Object.keys(remoteMap),
     ...Object.keys(baseRecords)
-  ])).filter((path) => isInScopes(path, scopes));
+  ]));
 
   const operations: SyncOperation[] = [];
   for (const path of paths.sort()) {
     const local = localMap[path];
     const remote = remoteMap[path];
     const base = baseRecords[path];
-    operations.push(decide(path, local, remote, base, settings, preferLocalScopes.length > 0 && isInScopes(path, preferLocalScopes)));
+    operations.push(
+      decide(
+        path,
+        local,
+        remote,
+        base,
+        settings,
+        options.preferLocalAll === true
+      )
+    );
   }
   const filtered = operations.filter((op) => op.kind !== "skip" || op.reason.includes("conflict"));
   return {
@@ -38,18 +45,30 @@ function decide(
   remote: SyncEntity | undefined,
   base: SyncBaseRecord | undefined,
   settings: Pick<AliyunSyncSettings, "enableDeleteSync" | "markdownMergeSizeLimitBytes" | "initialSyncConflictStrategy">,
-  preferLocal = false
+  preferLocalAll = false
 ): SyncOperation {
   if (!local && !remote) {
     return op(path, "skip", "本地和云端都不存在", false, local, remote, base);
   }
 
+  if (preferLocalAll) {
+    if (!local) {
+      return op(path, "skip", "本地优先模式：本地不存在，保留云端文件", false, local, remote, base);
+    }
+    if (!remote || !sameContent(local, remote)) {
+      if (local.type === "folder" && (!remote || remote.type === "folder")) {
+        return op(path, "mkdir-remote", "本地优先：恢复或保留本地文件夹", false, local, remote, base);
+      }
+      if (local.type === "file" && (!remote || remote.type === "file")) {
+        return op(path, "upload", "本地优先：用本地文件覆盖云端", false, local, remote, base, Boolean(remote));
+      }
+      return op(path, "skip", "本地优先模式：本地和云端类型不同，已跳过", false, local, remote, base);
+    }
+  }
+
   if (!base) {
     if (local && !remote) {
       return op(path, local.type === "folder" ? "mkdir-remote" : "upload", "本地新增，云端不存在", false, local, remote, base);
-    }
-    if (preferLocal && local && remote && !sameContent(local, remote)) {
-      return op(path, local.type === "folder" ? "mkdir-remote" : "upload", "local save changed this path, prefer local", false, local, remote, base, true);
     }
     if (!local && remote) {
       return op(path, remote.type === "folder" ? "mkdir-local" : "download", "云端新增，本地不存在", false, local, remote, base);
@@ -67,16 +86,6 @@ function decide(
   const remoteChanged = hasChanged(remote, base.remote);
   const localDeleted = Boolean(base.local && !local);
   const remoteDeleted = Boolean(base.remote && !remote);
-
-  if (preferLocal && localChanged && local) {
-    return op(path, local.type === "folder" ? "mkdir-remote" : "upload", "local save changed this path, prefer local", false, local, remote, base, remoteChanged);
-  }
-
-  if (preferLocal && localDeleted) {
-    return settings.enableDeleteSync
-      ? op(path, "delete-remote", "local save deleted this path, prefer local", true, local, remote, base)
-      : op(path, "skip", "local save deleted this path but delete sync is disabled", false, local, remote, base);
-  }
 
   if (!localChanged && !remoteChanged) {
     return op(path, "skip", "两边都未变化", false, local, remote, base);
@@ -199,19 +208,6 @@ function op(
 
 function mapByPath(items: SyncEntity[]): Record<string, SyncEntity> {
   return Object.fromEntries(items.map((item) => [item.path, item]));
-}
-
-function normalizedPathSet(paths: string[] | undefined): string[] {
-  return (paths ?? [])
-    .map((path) => path.replace(/\\/g, "/").replace(/^\/+/g, "").replace(/\/+$/g, ""))
-    .filter((path) => path.length > 0);
-}
-
-function isInScopes(path: string, scopes: string[]): boolean {
-  if (scopes.length === 0) {
-    return true;
-  }
-  return scopes.some((scope) => path === scope || path.startsWith(`${scope}/`));
 }
 
 function summarize(operations: SyncOperation[]): SyncPlan["summary"] {

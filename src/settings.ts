@@ -3,6 +3,14 @@ import { DEFAULT_OPENLIST_APPS_TYPE, DEFAULT_OPENLIST_RENEW_API } from "./remote
 
 export const CONFIG_DIR_TOKEN = "${configDir}";
 
+export const REMOVED_SETTING_KEYS = [
+  "autoSyncOnStartup",
+  "startupSyncDelaySeconds",
+  "autoSyncIntervalMinutes",
+  "autoSyncOnSave",
+  "syncOnSaveDebounceSeconds"
+] as const;
+
 export const DEFAULT_SETTINGS: AliyunSyncSettings = {
   provider: "aliyun-drive",
   clientId: "",
@@ -23,10 +31,6 @@ export const DEFAULT_SETTINGS: AliyunSyncSettings = {
     `${CONFIG_DIR_TOKEN}/cache/**`
   ],
   includeObsidianConfig: false,
-  autoSyncOnStartup: false,
-  startupSyncDelaySeconds: 1,
-  autoSyncIntervalMinutes: 0,
-  syncOnSaveDebounceSeconds: 1,
   maxParallelTransfers: 3,
   initialSyncConflictStrategy: "prefer-newer",
   enableDeleteSync: true,
@@ -47,6 +51,9 @@ export function normalizeSettings(raw: Partial<AliyunSyncSettings> | null | unde
     ...DEFAULT_SETTINGS,
     ...(raw ?? {})
   };
+  for (const key of REMOVED_SETTING_KEYS) {
+    delete (merged as Record<string, unknown>)[key];
+  }
   if (!merged.deviceId) {
     merged.deviceId = generateDeviceId();
   }
@@ -63,7 +70,6 @@ export function normalizeSettings(raw: Partial<AliyunSyncSettings> | null | unde
   ]);
   merged.tokenRefreshApiUrl = merged.tokenRefreshApiUrl || DEFAULT_OPENLIST_RENEW_API;
   merged.tokenRefreshAppsType = merged.tokenRefreshAppsType || DEFAULT_OPENLIST_APPS_TYPE;
-  merged.startupSyncDelaySeconds = Math.max(0, Number(merged.startupSyncDelaySeconds) || 0);
   merged.maxParallelTransfers = Math.min(6, Math.max(1, Number(merged.maxParallelTransfers) || 3));
   merged.maxDeleteCount = Math.max(1, Number(merged.maxDeleteCount) || DEFAULT_SETTINGS.maxDeleteCount);
   merged.maxDeletePercentage = Math.min(100, Math.max(1, Number(merged.maxDeletePercentage) || DEFAULT_SETTINGS.maxDeletePercentage));

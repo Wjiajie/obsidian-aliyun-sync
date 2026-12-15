@@ -61,45 +61,6 @@ describe("sync planner", () => {
     expect(plan.operations[0].kind).toBe("merge-markdown");
   });
 
-  it("uploads the saved path when save-triggered local content changed", () => {
-    const records = { "a.md": base("a.md", "base") };
-    const plan = buildSyncPlan(
-      [file("a.md", "local")],
-      [file("a.md", "remote")],
-      records,
-      settings,
-      {
-        changedPaths: ["a.md"],
-        preferLocalPaths: ["a.md"]
-      }
-    );
-
-    expect(plan.operations).toHaveLength(1);
-    expect(plan.operations[0].kind).toBe("upload");
-    expect(plan.operations[0].archiveRemoteBeforeWrite).toBe(true);
-    expect(plan.summary.conflicts).toBe(1);
-  });
-
-  it("scopes save-triggered plans to the changed paths", () => {
-    const records = {
-      "a.md": base("a.md", "base"),
-      "b.md": base("b.md", "base")
-    };
-    const plan = buildSyncPlan(
-      [file("a.md", "local"), file("b.md", "local")],
-      [file("a.md", "remote"), file("b.md", "remote")],
-      records,
-      settings,
-      {
-        changedPaths: ["a.md"],
-        preferLocalPaths: ["a.md"]
-      }
-    );
-
-    expect(plan.operations.map((operation) => operation.path)).toEqual(["a.md"]);
-    expect(plan.operations[0].kind).toBe("upload");
-  });
-
   it("deletes remote when local deleted and remote unchanged", () => {
     const records = { "a.md": base("a.md", "base") };
     const plan = buildSyncPlan([], [file("a.md", "base")], records, settings);
@@ -148,6 +109,71 @@ describe("sync planner", () => {
     );
 
     expect(plan.operations[0].kind).toBe("adopt");
+  });
+
+  it("re-uploads a local file that was deleted remotely when local-first sync is requested", () => {
+    const records = { "a.md": base("a.md", "base") };
+    const plan = buildSyncPlan(
+      [file("a.md", "base")],
+      [],
+      records,
+      settings,
+      { preferLocalAll: true }
+    );
+
+    expect(plan.operations).toHaveLength(1);
+    expect(plan.operations[0].kind).toBe("upload");
+    expect(plan.operations[0].archiveRemoteBeforeWrite).toBe(false);
+  });
+
+  it("uploads local changes over remote changes and archives the remote copy in local-first mode", () => {
+    const records = { "a.md": base("a.md", "base") };
+    const plan = buildSyncPlan(
+      [file("a.md", "local")],
+      [file("a.md", "remote")],
+      records,
+      settings,
+      { preferLocalAll: true }
+    );
+
+    expect(plan.operations).toHaveLength(1);
+    expect(plan.operations[0].kind).toBe("upload");
+    expect(plan.operations[0].archiveRemoteBeforeWrite).toBe(true);
+  });
+
+  it("recreates a remotely deleted folder in local-first mode", () => {
+    const records: Record<string, SyncBaseRecord> = {
+      folder: {
+        path: "folder",
+        local: folder("folder"),
+        remote: folder("folder"),
+        lastSuccessAt: 1,
+        deviceId: "d1"
+      }
+    };
+    const plan = buildSyncPlan(
+      [folder("folder")],
+      [],
+      records,
+      settings,
+      { preferLocalAll: true }
+    );
+
+    expect(plan.operations).toHaveLength(1);
+    expect(plan.operations[0].kind).toBe("mkdir-remote");
+  });
+
+  it("never deletes remote files that are absent locally in local-first mode", () => {
+    const records = { "a.md": base("a.md", "base") };
+    const plan = buildSyncPlan(
+      [],
+      [file("a.md", "base")],
+      records,
+      settings,
+      { preferLocalAll: true }
+    );
+
+    expect(plan.operations).toHaveLength(0);
   });
 
   it("ignores folder timestamp drift", () => {

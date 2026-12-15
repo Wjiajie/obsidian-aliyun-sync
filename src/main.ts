@@ -1,14 +1,12 @@
-import { App, Notice, Plugin, PluginSettingTab, Setting, TAbstractFile, TFile } from "obsidian";
-import { hashBuffer } from "./lib/hash";
-import { matchesIgnore, normalizeVaultPath } from "./lib/path";
+import { App, Modal, Notice, Plugin, PluginSettingTab, Setting } from "obsidian";
 import { AliyunDriveAdapter } from "./remote/aliyunDriveAdapter";
 import { LocalVaultAdapter } from "./local/localVaultAdapter";
 import { SyncJournal } from "./sync/journal";
 import { SyncOrchestrator } from "./sync/orchestrator";
 import { formatSyncProgress } from "./sync/progress";
-import { DEFAULT_SAVE_SYNC_PATH_LIMIT, shouldRunSaveTriggeredSync } from "./sync/saveTrigger";
 import { DEFAULT_SETTINGS, normalizeSettings } from "./settings";
 import type { AliyunSyncSettings, AuthState, SyncJournalData, SyncProgress, SyncRunOptions, SyncTrigger } from "./types";
+import type { VerificationFailure } from "./sync/verification";
 
 interface PluginData {
   settings?: Partial<AliyunSyncSettings>;
@@ -22,9 +20,6 @@ export default class AliyunSyncPlugin extends Plugin {
   private local!: LocalVaultAdapter;
   private orchestrator!: SyncOrchestrator;
   private statusEl?: HTMLElement;
-  private saveTimer?: number;
-  private syncing = false;
-  private suppressSaveEventsUntil = 0;
 
   async onload(): Promise<void> {
     await this.loadPluginData();
@@ -55,14 +50,6 @@ export default class AliyunSyncPlugin extends Plugin {
     this.addSettingTab(new AliyunSyncSettingTab(this.app, this));
     this.registerCommands();
     this.registerProtocolHandler();
-    this.suppressSaveEventsUntil = Date.now() + 15_000;
-    this.registerAutoSync();
-  }
-
-  onunload(): void {
-    if (this.saveTimer) {
-      window.clearTimeout(this.saveTimer);
-    }
   }
 
   async startAuth(): Promise<void> {
@@ -83,11 +70,16 @@ export default class AliyunSyncPlugin extends Plugin {
 
   async runSync(trigger: SyncTrigger, options: SyncRunOptions = {}): Promise<void> {
     try {
-      this.syncing = true;
-      this.suppressSaveEventsUntil = Date.now() + this.settings.syncOnSaveDebounceSeconds * 1000 + 10_000;
       this.setStatus("正在同步...");
       this.statusEl?.addClass("is-syncing");
-      await this.orchestrator.run(trigger, options);
+      const result = await this.orchestrator.run(trigger, options);
+      if (result.verificationFailures.length > 0) {
+        new SyncVerificationModal(
+          this.app,
+          result.verificationFailures,
+          () => void this.runSync("manual")
+        ).open();
+      }
     } catch (error) {
       const message = messageOf(error);
       if (message.includes("同步正在进行中")) {
@@ -97,8 +89,6 @@ export default class AliyunSyncPlugin extends Plugin {
       new Notice(`同步失败: ${message}`);
       this.setStatus(`同步失败: ${message}`);
     } finally {
-      this.syncing = false;
-      this.suppressSaveEventsUntil = Date.now() + this.settings.syncOnSaveDebounceSeconds * 1000 + 10_000;
       this.statusEl?.removeClass("is-syncing");
     }
   }
@@ -133,6 +123,11 @@ export default class AliyunSyncPlugin extends Plugin {
       callback: () => void this.runSync("manual")
     });
     this.addCommand({
+      id: "aliyun-sync-push-local",
+      name: "以本地为准同步到云端（不删除本地）",
+      callback: () => void this.runSync("manual", { preferLocalAll: true })
+    });
+    this.addCommand({
       id: "aliyun-sync-login",
       name: "用 refresh_token 连接阿里云盘",
       callback: () => void this.startAuth()
@@ -159,120 +154,6 @@ export default class AliyunSyncPlugin extends Plugin {
         new Notice(`阿里云盘登录失败: ${messageOf(error)}`);
       }
     });
-  }
-
-  private registerAutoSync(): void {
-    if (this.settings.autoSyncOnStartup) {
-      const startupTimer = window.setTimeout(
-        () => void this.runSync("startup"),
-        this.settings.startupSyncDelaySeconds * 1000
-      );
-      this.register(() => window.clearTimeout(startupTimer));
-    }
-    if (this.settings.autoSyncIntervalMinutes > 0) {
-      this.registerInterval(
-        window.setInterval(
-          () => void this.runSync("interval"),
-          this.settings.autoSyncIntervalMinutes * 60_000
-        )
-      );
-    }
-    const pendingSavePaths = new Set<string>();
-    const scheduleSaveSync = (file: TAbstractFile, oldPath?: string) => {
-      if (this.syncing || Date.now() < this.suppressSaveEventsUntil) {
-        return;
-      }
-      if (this.local.isSuppressingEvents()) {
-        return;
-      }
-      if (!file.path || this.settings.syncOnSaveDebounceSeconds <= 0) {
-        return;
-      }
-      pendingSavePaths.add(file.path);
-      if (oldPath) {
-        pendingSavePaths.add(oldPath);
-      }
-      if (this.saveTimer) {
-        window.clearTimeout(this.saveTimer);
-      }
-      this.saveTimer = window.setTimeout(
-        async () => {
-          const changedPaths = Array.from(pendingSavePaths);
-          pendingSavePaths.clear();
-          const decision = shouldRunSaveTriggeredSync(changedPaths, DEFAULT_SAVE_SYNC_PATH_LIMIT);
-          if (!decision.ok) {
-            this.setStatus(`已跳过保存后自动同步: ${decision.reason}`);
-            return;
-          }
-          const realChangedPaths = await this.filterContentChangedPaths(changedPaths);
-          if (realChangedPaths.length === 0) {
-            this.setStatus("已跳过保存后自动同步: 没有检测到文件内容变化");
-            return;
-          }
-          void this.runSync("save", {
-            changedPaths: realChangedPaths,
-            preferLocalPaths: realChangedPaths
-          });
-        },
-        this.settings.syncOnSaveDebounceSeconds * 1000
-      );
-    };
-    this.registerEvent(this.app.vault.on("modify", scheduleSaveSync));
-    this.registerEvent(this.app.vault.on("create", scheduleSaveSync));
-    this.registerEvent(this.app.vault.on("delete", scheduleSaveSync));
-    this.registerEvent(this.app.vault.on("rename", scheduleSaveSync));
-  }
-
-  private async filterContentChangedPaths(paths: string[]): Promise<string[]> {
-    const changed: string[] = [];
-    const seen = new Set<string>();
-    for (const path of paths) {
-      const clean = normalizeVaultPath(path);
-      if (!clean || seen.has(clean) || !this.shouldTrackSavePath(clean)) {
-        continue;
-      }
-      seen.add(clean);
-
-      const record = this.journal.records[clean];
-      const file = this.app.vault.getAbstractFileByPath(clean);
-      if (!file) {
-        if (record?.local) {
-          changed.push(clean);
-        }
-        continue;
-      }
-      if (!(file instanceof TFile)) {
-        continue;
-      }
-      if (!record?.local?.hash) {
-        changed.push(clean);
-        continue;
-      }
-
-      try {
-        const data = await this.app.vault.adapter.readBinary(clean);
-        const currentHash = hashBuffer(data);
-        if (currentHash !== record.local.hash) {
-          changed.push(clean);
-        }
-      } catch {
-        // If Obsidian reported a file event but the file is temporarily unreadable,
-        // avoid turning that noisy event into an upload.
-      }
-    }
-    return changed;
-  }
-
-  private shouldTrackSavePath(path: string): boolean {
-    const clean = normalizeVaultPath(path);
-    const configDir = normalizeVaultPath(this.app.vault.configDir);
-    if (!this.settings.includeObsidianConfig && clean.startsWith(`${configDir}/`)) {
-      return false;
-    }
-    const ignorePatterns = this.settings.ignorePatterns.map((pattern) =>
-      pattern.split("${configDir}").join(configDir)
-    );
-    return !matchesIgnore(clean, ignorePatterns);
   }
 
   private setStatus(text: string): void {
@@ -386,6 +267,16 @@ class AliyunSyncSettingTab extends PluginSettingTab {
           .onClick(() => void this.plugin.runSync("manual"))
       );
 
+    new Setting(containerEl)
+      .setName("以本地为准同步")
+      .setDesc("把本地存在的文件和文件夹上传或覆盖到云端，用于恢复云端误删。不会下载、不会删除本地文件，也不会删除云端独有文件。")
+      .addButton((button) =>
+        button
+          .setButtonText("推送本地")
+          .setIcon("upload")
+          .onClick(() => void this.plugin.runSync("manual", { preferLocalAll: true }))
+      );
+
     this.renderAdvancedSettings(containerEl);
 
     if (this.plugin.settings.lastSyncSummary) {
@@ -403,7 +294,7 @@ class AliyunSyncSettingTab extends PluginSettingTab {
   private renderAdvancedSettings(containerEl: HTMLElement): void {
     new Setting(containerEl)
       .setName("进阶配置")
-      .setDesc("默认值已适合大多数个人知识库。只有需要调整自动同步、删除保护或自建续期接口时再展开。")
+      .setDesc("默认值已适合大多数个人知识库。只有需要调整删除保护或自建续期接口时再展开。")
       .addButton((button) =>
         button
           .setButtonText(this.plugin.settings.advancedSettingsOpen ? "收起" : "展开")
@@ -460,17 +351,6 @@ class AliyunSyncSettingTab extends PluginSettingTab {
       );
 
     new Setting(advancedEl)
-      .setName("启动后自动检查")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.autoSyncOnStartup)
-          .onChange(async (value) => {
-            this.plugin.settings.autoSyncOnStartup = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(advancedEl)
       .setName("同步完成后弹窗")
       .setDesc("关闭后，同步完成只更新底部状态栏和最近同步记录，不打断写作。失败和登录相关提示仍会弹出。")
       .addToggle((toggle) =>
@@ -478,42 +358,6 @@ class AliyunSyncSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.showSyncCompletionNotice)
           .onChange(async (value) => {
             this.plugin.settings.showSyncCompletionNotice = value;
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(advancedEl)
-      .setName("启动后同步延迟（秒）")
-      .setDesc("打开 Obsidian 后等待多久触发第一次同步。0 表示立即触发。")
-      .addText((text) =>
-        text
-          .setValue(String(this.plugin.settings.startupSyncDelaySeconds))
-          .onChange(async (value) => {
-            this.plugin.settings.startupSyncDelaySeconds = Math.max(0, Number(value) || 0);
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(advancedEl)
-      .setName("定时同步间隔（分钟）")
-      .setDesc("0 表示关闭定时同步。修改后重启 Obsidian 生效。")
-      .addText((text) =>
-        text
-          .setValue(String(this.plugin.settings.autoSyncIntervalMinutes))
-          .onChange(async (value) => {
-            this.plugin.settings.autoSyncIntervalMinutes = Math.max(0, Number(value) || 0);
-            await this.plugin.saveSettings();
-          })
-      );
-
-    new Setting(advancedEl)
-      .setName("保存后同步延迟（秒）")
-      .setDesc("0 表示关闭保存后自动同步。")
-      .addText((text) =>
-        text
-          .setValue(String(this.plugin.settings.syncOnSaveDebounceSeconds))
-          .onChange(async (value) => {
-            this.plugin.settings.syncOnSaveDebounceSeconds = Math.max(0, Number(value) || 0);
             await this.plugin.saveSettings();
           })
       );
@@ -571,7 +415,7 @@ class AliyunSyncSettingTab extends PluginSettingTab {
 
     new Setting(advancedEl)
       .setName("最大删除比例")
-      .setDesc("超过该百分比会停止自动同步。")
+      .setDesc("超过该百分比会停止同步。")
       .addText((text) =>
         text
           .setValue(String(this.plugin.settings.maxDeletePercentage))
@@ -603,6 +447,63 @@ class AliyunSyncSettingTab extends PluginSettingTab {
             await this.plugin.saveSettings();
           })
       );
+  }
+}
+
+class SyncVerificationModal extends Modal {
+  constructor(
+    app: App,
+    private readonly failures: VerificationFailure[],
+    private readonly retry: () => void
+  ) {
+    super(app);
+  }
+
+  onOpen(): void {
+    const { contentEl } = this;
+    contentEl.empty();
+    this.titleEl.setText("云端文件校验失败");
+    contentEl.createEl("p", {
+      text: `本轮同步有 ${this.failures.length} 个文件未通过下载校验，已跳过写入本地，也未更新同步基准。`
+    });
+
+    const list = contentEl.createEl("ul");
+    for (const failure of this.failures) {
+      const item = list.createEl("li");
+      item.createEl("strong", { text: failure.path });
+      item.createDiv({ text: failure.message });
+      if (failure.expectedHash) {
+        item.createDiv({ text: `期望 hash: ${failure.expectedHash}` });
+      }
+      if (failure.actualHash) {
+        item.createDiv({ text: `实际 hash: ${failure.actualHash}` });
+      }
+      if (failure.quarantinePath) {
+        item.createDiv({ text: `隔离文件: ${failure.quarantinePath}` });
+      }
+    }
+
+    contentEl.createEl("p", {
+      text: "请检查隔离文件或云端文件后重新同步。本地原文件未被覆盖。"
+    });
+
+    new Setting(contentEl)
+      .addButton((button) =>
+        button.setButtonText("关闭").onClick(() => this.close())
+      )
+      .addButton((button) =>
+        button
+          .setButtonText("重新同步")
+          .setCta()
+          .onClick(() => {
+            this.close();
+            this.retry();
+          })
+      );
+  }
+
+  onClose(): void {
+    this.contentEl.empty();
   }
 }
 

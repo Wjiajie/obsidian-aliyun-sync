@@ -1,20 +1,29 @@
 import { describe, expect, it } from "vitest";
 import { normalizeSettings } from "../src/settings";
+import type { AliyunSyncSettings } from "../src/types";
 
 describe("settings normalization", () => {
-  it("uses quiet auto sync defaults", () => {
+  it("uses quiet manual sync defaults", () => {
     const settings = normalizeSettings({});
     expect(settings.includeObsidianConfig).toBe(false);
-    expect(settings.autoSyncOnStartup).toBe(false);
     expect(settings.showSyncCompletionNotice).toBe(false);
-    expect(settings.startupSyncDelaySeconds).toBe(1);
-    expect(settings.autoSyncIntervalMinutes).toBe(0);
-    expect(settings.syncOnSaveDebounceSeconds).toBe(1);
   });
 
-  it("keeps startup sync delay configurable and clamps invalid values", () => {
-    expect(normalizeSettings({ startupSyncDelaySeconds: 30 }).startupSyncDelaySeconds).toBe(30);
-    expect(normalizeSettings({ startupSyncDelaySeconds: -5 }).startupSyncDelaySeconds).toBe(0);
+  it("drops obsolete auto-sync settings from legacy saved data", () => {
+    const legacy = {
+      autoSyncOnStartup: true,
+      startupSyncDelaySeconds: 30,
+      autoSyncIntervalMinutes: 5,
+      autoSyncOnSave: false,
+      syncOnSaveDebounceSeconds: 2
+    } as unknown as Partial<AliyunSyncSettings>;
+    const settings = normalizeSettings(legacy) as unknown as Record<string, unknown>;
+
+    expect(settings).not.toHaveProperty("autoSyncOnStartup");
+    expect(settings).not.toHaveProperty("startupSyncDelaySeconds");
+    expect(settings).not.toHaveProperty("autoSyncIntervalMinutes");
+    expect(settings).not.toHaveProperty("autoSyncOnSave");
+    expect(settings).not.toHaveProperty("syncOnSaveDebounceSeconds");
   });
 
   it("keeps parallel transfer count in a conservative range", () => {
