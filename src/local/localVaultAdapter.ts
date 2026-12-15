@@ -1,12 +1,23 @@
-import type { TFile, Vault } from "obsidian";
-import { normalizePath, TFolder } from "obsidian";
+import type { Vault } from "obsidian";
+import { normalizePath, TFile, TFolder } from "obsidian";
 import { shouldSkipAutoRenamedPath } from "../lib/autoRenamedDuplicate";
 import { hashBuffer } from "../lib/hash";
 import { matchesIgnore, normalizeVaultPath, parentPath } from "../lib/path";
 import { CONFIG_DIR_TOKEN } from "../settings";
 import type { AliyunSyncSettings, LocalAdapter, LocalEntry, SyncEntity } from "../types";
+import {
+  isManifestEntryFresh,
+  LOCAL_MANIFEST_PATH,
+  parseLocalManifest,
+  serializeLocalManifest,
+  type LocalManifestData
+} from "./localManifest";
 
 export class LocalVaultAdapter implements LocalAdapter {
+  private manifest?: LocalManifestData;
+  private manifestLoadPromise?: Promise<LocalManifestData>;
+  private manifestSaveQueue: Promise<void> = Promise.resolve();
+
   constructor(
     private readonly vault: Vault,
     private readonly getSettings: () => AliyunSyncSettings
@@ -16,33 +27,60 @@ export class LocalVaultAdapter implements LocalAdapter {
     const settings = this.getSettings();
     const files = this.vault.getFiles();
     const entries: LocalEntry[] = [];
+    const manifest = await this.getManifest();
+    let manifestDirty = false;
+
     for (const folder of this.vault.getAllLoadedFiles()) {
-      if (!(folder instanceof TFolder) || !folder.path) {
+      if (!(folder instanceof TFolder)) {
         continue;
       }
-      if (!this.shouldInclude(folder.path) || this.isAutoRenamedDuplicate(folder.path)) {
+      const clean = normalizeVaultPath(folder.path);
+      if (!clean) {
+        continue;
+      }
+      if (!this.shouldInclude(clean) || this.isAutoRenamedDuplicate(clean)) {
         continue;
       }
       entries.push({
-        path: normalizeVaultPath(folder.path),
+        path: clean,
         type: "folder",
         size: 0,
         mtime: 0
       });
     }
+
     for (const file of files) {
       if (!this.shouldInclude(file.path) || this.isAutoRenamedDuplicate(file.path)) {
         continue;
       }
-      const content = await this.vault.adapter.readBinary(file.path);
+      const clean = normalizeVaultPath(file.path);
+      const size = file.stat.size;
+      const mtime = file.stat.mtime;
+      const cached = manifest.files[clean];
+      let hash: string;
+      if (isManifestEntryFresh(cached, clean, size, mtime)) {
+        hash = cached.hash;
+      } else {
+        const content = await this.vault.adapter.readBinary(clean);
+        hash = hashBuffer(content);
+        manifest.files[clean] = {
+          path: clean,
+          type: "file",
+          size,
+          mtime,
+          hash
+        };
+        manifestDirty = true;
+      }
       entries.push({
-        path: normalizeVaultPath(file.path),
+        path: clean,
         type: "file",
-        size: file.stat.size,
-        mtime: file.stat.mtime,
-        hash: hashBuffer(content)
+        size,
+        mtime,
+        hash
       });
     }
+
     if (settings.includeObsidianConfig) {
       const hidden = await this.listAdapterFolder(this.configDir());
       for (const entry of hidden) {
@@ -51,7 +89,46 @@ export class LocalVaultAdapter implements LocalAdapter {
         }
       }
     }
+
+    if (manifestDirty) {
+      await this.saveManifest(manifest);
+    }
     return entries.sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  async updateManifestPaths(paths: string[]): Promise<void> {
+    const manifest = await this.getManifest();
+    let changed = false;
+    const uniquePaths = Array.from(
+      new Set(paths.map((path) => normalizeVaultPath(path)).filter((path) => path.length > 0))
+    );
+
+    for (const clean of uniquePaths) {
+      const abstract = this.vault.getAbstractFileByPath(clean);
+      if (!abstract) {
+        changed = this.removeManifestPath(manifest, clean) || changed;
+        continue;
+      }
+      if (abstract instanceof TFolder) {
+        const prefix = `${clean}/`;
+        const files = this.vault.getFiles().filter((file) => normalizeVaultPath(file.path).startsWith(prefix));
+        for (const file of files) {
+          changed = (await this.updateManifestFile(manifest, file)) || changed;
+        }
+        continue;
+      }
+      if (abstract instanceof TFile) {
+        if (!this.shouldInclude(abstract.path) || this.isAutoRenamedDuplicate(abstract.path)) {
+          changed = this.removeManifestPath(manifest, clean) || changed;
+          continue;
+        }
+        changed = (await this.updateManifestFile(manifest, abstract)) || changed;
+      }
+    }
+
+    if (changed) {
+      await this.saveManifest(manifest);
+    }
   }
 
   async read(path: string): Promise<ArrayBuffer> {
@@ -63,13 +140,26 @@ export class LocalVaultAdapter implements LocalAdapter {
     await this.ensureParent(clean);
     await this.vault.adapter.writeBinary(clean, data, mtime ? { mtime } : undefined);
     const stat = await this.vault.adapter.stat(clean);
-    return {
+    const hash = hashBuffer(data);
+    const entity: SyncEntity = {
       path: clean,
       type: "file",
       size: stat?.size ?? data.byteLength,
       mtime: stat?.mtime ?? mtime ?? Date.now(),
-      hash: hashBuffer(data)
+      hash
     };
+    if (this.shouldInclude(clean)) {
+      const manifest = await this.getManifest();
+      manifest.files[clean] = {
+        path: clean,
+        type: "file",
+        size: entity.size,
+        mtime: entity.mtime,
+        hash
+      };
+      await this.saveManifest(manifest);
+    }
+    return entity;
   }
 
   async delete(path: string): Promise<void> {
@@ -86,6 +176,10 @@ export class LocalVaultAdapter implements LocalAdapter {
     } else {
       await this.vault.adapter.remove(clean);
     }
+    const manifest = await this.getManifest();
+    if (this.removeManifestPath(manifest, clean)) {
+      await this.saveManifest(manifest);
+    }
   }
 
   async mkdir(path: string): Promise<void> {
@@ -93,6 +187,83 @@ export class LocalVaultAdapter implements LocalAdapter {
     if (clean && !(await this.vault.adapter.exists(clean))) {
       await this.ensureFolder(clean);
     }
+  }
+
+  private async getManifest(): Promise<LocalManifestData> {
+    if (this.manifest) {
+      return this.manifest;
+    }
+    if (!this.manifestLoadPromise) {
+      this.manifestLoadPromise = (async () => {
+        let raw: string | null = null;
+        try {
+          raw = await this.vault.adapter.read(LOCAL_MANIFEST_PATH);
+        } catch {
+          // Manifest does not exist yet.
+        }
+        const manifest = parseLocalManifest(raw);
+        this.manifest = manifest;
+        return manifest;
+      })();
+    }
+    return this.manifestLoadPromise;
+  }
+
+  private async saveManifest(manifest: LocalManifestData): Promise<void> {
+    manifest.updatedAt = Date.now();
+    const text = serializeLocalManifest(manifest);
+    const writeTask = this.manifestSaveQueue.then(async () => {
+      const dir = ".obsidian-aliyun-sync";
+      if (!(await this.vault.adapter.exists(dir))) {
+        await this.vault.adapter.mkdir(dir);
+      }
+      await this.vault.adapter.write(LOCAL_MANIFEST_PATH, text);
+    });
+    this.manifestSaveQueue = writeTask.catch(() => undefined);
+    await this.manifestSaveQueue;
+  }
+
+  private async updateManifestFile(manifest: LocalManifestData, file: TFile): Promise<boolean> {
+    const clean = normalizeVaultPath(file.path);
+    try {
+      const stat = await this.vault.adapter.stat(clean);
+      if (!stat || stat.type !== "file") {
+        return this.removeManifestPath(manifest, clean);
+      }
+      const data = await this.vault.adapter.readBinary(clean);
+      const entry = {
+        path: clean,
+        type: "file" as const,
+        size: stat.size,
+        mtime: stat.mtime,
+        hash: hashBuffer(data)
+      };
+      const previous = manifest.files[clean];
+      if (
+        previous &&
+        previous.size === entry.size &&
+        previous.mtime === entry.mtime &&
+        previous.hash === entry.hash
+      ) {
+        return false;
+      }
+      manifest.files[clean] = entry;
+      return true;
+    } catch {
+      return this.removeManifestPath(manifest, clean);
+    }
+  }
+
+  private removeManifestPath(manifest: LocalManifestData, path: string): boolean {
+    let changed = false;
+    const prefix = `${path}/`;
+    for (const key of Object.keys(manifest.files)) {
+      if (key === path || key.startsWith(prefix)) {
+        delete manifest.files[key];
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   private shouldInclude(path: string): boolean {

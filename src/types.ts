@@ -22,6 +22,7 @@ export interface AliyunSyncSettings {
   syncScopes: string[];
   ignorePatterns: string[];
   includeObsidianConfig: boolean;
+  localManifestDebounceSeconds: number;
   maxParallelTransfers: number;
   initialSyncConflictStrategy: InitialSyncConflictStrategy;
   enableDeleteSync: boolean;

@@ -28,9 +28,12 @@ interface AliyunListResponse {
 interface CreateFileResponse {
   drive_id: string;
   file_id: string;
-  parent_file_id: string;
-  upload_id: string;
-  part_info_list: { part_number: number; upload_url: string; part_size?: number }[];
+  parent_file_id?: string;
+  upload_id?: string;
+  upload_url?: string;
+  rapid_upload?: boolean;
+  exist?: boolean;
+  part_info_list?: { part_number: number; upload_url: string; part_size?: number }[];
 }
 
 const API = {
@@ -204,25 +207,50 @@ export class AliyunDriveAdapter implements RemoteAdapter {
       local_modified_at: new Date(meta.mtime).toISOString(),
       check_name_mode: "ignore"
     });
-    for (const part of createResponse.part_info_list) {
-      const uploadResponse = await requestUrl({
-        url: part.upload_url,
-        method: "PUT",
-        body: data,
-        throw: false
-      });
-      if (uploadResponse.status < 200 || uploadResponse.status >= 300) {
-        throw new Error(`上传分片失败: ${remotePath}, part ${part.part_number}, ${uploadResponse.status} ${uploadResponse.text}`);
+    const createPartList = Array.isArray(createResponse.part_info_list)
+      ? createResponse.part_info_list
+      : [];
+    const parts =
+      createPartList.length > 0
+        ? createPartList
+        : createResponse.upload_url
+          ? [{ part_number: 1, upload_url: createResponse.upload_url, part_size: data.byteLength }]
+          : [];
+    if (parts.length > 0) {
+      const declaredPartSize = Number(parts[0]?.part_size ?? 0);
+      const partSize =
+        declaredPartSize > 0
+          ? declaredPartSize
+          : parts.length === 1
+            ? data.byteLength
+            : Math.ceil(data.byteLength / parts.length);
+      for (const part of parts) {
+        const start = parts.length === 1 ? 0 : Math.max(0, part.part_number - 1) * partSize;
+        const end = parts.length === 1 ? data.byteLength : Math.min(data.byteLength, start + partSize);
+        const chunk = start === 0 && end === data.byteLength ? data : data.slice(start, end);
+        const uploadResponse = await requestUrl({
+          url: part.upload_url,
+          method: "PUT",
+          body: chunk,
+          throw: false
+        });
+        if (uploadResponse.status < 200 || uploadResponse.status >= 300) {
+          throw new Error(`上传分片失败: ${remotePath}, part ${part.part_number}, ${uploadResponse.status} ${uploadResponse.text}`);
+        }
       }
     }
-    await this.api<Record<string, unknown>>(API.complete, {
-      drive_id: driveId,
-      file_id: createResponse.file_id,
-      upload_id: createResponse.upload_id
-    });
+    if (createResponse.upload_id) {
+      await this.api<Record<string, unknown>>(API.complete, {
+        drive_id: driveId,
+        file_id: createResponse.file_id,
+        upload_id: createResponse.upload_id
+      });
+    }
     const uploaded = await this.getFileInfoByRemotePath(remotePath);
     if (!uploaded) {
-      throw new Error(`上传完成后无法读取云端文件信息: ${remotePath}`);
+      throw new Error(
+        `上传完成后无法读取云端文件信息: ${remotePath}, createResponse=${JSON.stringify(createResponse)}`
+      );
     }
     return toRemoteEntry(remotePath, uploaded);
   }

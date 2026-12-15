@@ -55,6 +55,27 @@ describe("sync planner", () => {
     expect(plan.operations[0].kind).toBe("upload");
   });
 
+  it("adopts when local and remote already match even if the local base is stale", () => {
+    const records: Record<string, SyncBaseRecord> = {
+      "a.md": {
+        path: "a.md",
+        local: file("a.md", "old-local"),
+        remote: file("a.md", "same"),
+        baseText: "base",
+        lastSuccessAt: 1,
+        deviceId: "d1"
+      }
+    };
+    const plan = buildSyncPlan(
+      [file("a.md", "same")],
+      [file("a.md", "same")],
+      records,
+      settings
+    );
+    expect(plan.operations).toHaveLength(1);
+    expect(plan.operations[0].kind).toBe("adopt");
+  });
+
   it("merge-conflicts markdown when both sides changed", () => {
     const records = { "a.md": base("a.md", "base") };
     const plan = buildSyncPlan([file("a.md", "local")], [file("a.md", "remote")], records, settings);

@@ -7,6 +7,7 @@ describe("settings normalization", () => {
     const settings = normalizeSettings({});
     expect(settings.includeObsidianConfig).toBe(false);
     expect(settings.showSyncCompletionNotice).toBe(false);
+    expect(settings.localManifestDebounceSeconds).toBe(1);
   });
 
   it("drops obsolete auto-sync settings from legacy saved data", () => {

@@ -265,7 +265,14 @@ export class SyncExecutor {
         this.log(
           `upload remote path=${JSON.stringify(operation.path)} remoteSize=${remote.size} remoteHash=${remote.hash ?? "none"} remoteMtime=${remote.mtime} remoteId=${remote.remoteId ?? "none"}`
         );
-        this.journal.markSynced(operation.path, operation.local, remote, isMarkdownPath(operation.path) ? decodeText(data) : undefined, settings.deviceId);
+        const localEntity = {
+          path: operation.path,
+          type: "file" as const,
+          size: data.byteLength,
+          mtime: operation.local?.mtime ?? Date.now(),
+          hash: actualLocalHash
+        };
+        this.journal.markSynced(operation.path, localEntity, remote, isMarkdownPath(operation.path) ? decodeText(data) : undefined, settings.deviceId);
         break;
       }
       case "download": {

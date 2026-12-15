@@ -51,6 +51,7 @@ export default class AliyunSyncPlugin extends Plugin {
     this.addSettingTab(new AliyunSyncSettingTab(this.app, this));
     this.registerCommands();
     this.registerProtocolHandler();
+    this.registerLocalManifestWatcher();
   }
 
   async startAuth(): Promise<void> {
@@ -133,6 +134,46 @@ export default class AliyunSyncPlugin extends Plugin {
     } catch {
       // Logging must never break sync.
     }
+  }
+
+  private registerLocalManifestWatcher(): void {
+    const pendingPaths = new Set<string>();
+    let timer: number | undefined;
+    const flush = async () => {
+      timer = undefined;
+      const paths = Array.from(pendingPaths);
+      pendingPaths.clear();
+      if (paths.length > 0) {
+        await this.local.updateManifestPaths(paths);
+      }
+    };
+    const schedule = (path: string, oldPath?: string) => {
+      if (path) {
+        pendingPaths.add(path);
+      }
+      if (oldPath) {
+        pendingPaths.add(oldPath);
+      }
+      const delaySeconds = Math.max(0, Number(this.settings.localManifestDebounceSeconds) || 0);
+      if (delaySeconds === 0) {
+        void flush();
+        return;
+      }
+      if (timer) {
+        window.clearTimeout(timer);
+      }
+      timer = window.setTimeout(() => void flush(), delaySeconds * 1000);
+    };
+
+    this.registerEvent(this.app.vault.on("modify", (file) => schedule(file.path)));
+    this.registerEvent(this.app.vault.on("create", (file) => schedule(file.path)));
+    this.registerEvent(this.app.vault.on("delete", (file) => schedule(file.path)));
+    this.registerEvent(this.app.vault.on("rename", (file, oldPath) => schedule(file.path, oldPath)));
+    this.register(() => {
+      if (timer) {
+        window.clearTimeout(timer);
+      }
+    });
   }
 
   private registerCommands(): void {
@@ -377,6 +418,18 @@ class AliyunSyncSettingTab extends PluginSettingTab {
           .setValue(this.plugin.settings.showSyncCompletionNotice)
           .onChange(async (value) => {
             this.plugin.settings.showSyncCompletionNotice = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(advancedEl)
+      .setName("本地索引更新延迟（秒）")
+      .setDesc("检测到文件新增、修改、删除或重命名后，延迟多久更新本地 manifest 缓存。只更新本地索引，不会触发云端同步。")
+      .addText((text) =>
+        text
+          .setValue(String(this.plugin.settings.localManifestDebounceSeconds))
+          .onChange(async (value) => {
+            this.plugin.settings.localManifestDebounceSeconds = Math.max(0, Number(value) || 0);
             await this.plugin.saveSettings();
           })
       );

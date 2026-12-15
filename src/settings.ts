@@ -31,6 +31,7 @@ export const DEFAULT_SETTINGS: AliyunSyncSettings = {
     `${CONFIG_DIR_TOKEN}/cache/**`
   ],
   includeObsidianConfig: false,
+  localManifestDebounceSeconds: 1,
   maxParallelTransfers: 3,
   initialSyncConflictStrategy: "prefer-newer",
   enableDeleteSync: true,
@@ -70,6 +71,7 @@ export function normalizeSettings(raw: Partial<AliyunSyncSettings> | null | unde
   ]);
   merged.tokenRefreshApiUrl = merged.tokenRefreshApiUrl || DEFAULT_OPENLIST_RENEW_API;
   merged.tokenRefreshAppsType = merged.tokenRefreshAppsType || DEFAULT_OPENLIST_APPS_TYPE;
+  merged.localManifestDebounceSeconds = Math.max(0, Number(merged.localManifestDebounceSeconds) || 0);
   merged.maxParallelTransfers = Math.min(6, Math.max(1, Number(merged.maxParallelTransfers) || 3));
   merged.maxDeleteCount = Math.max(1, Number(merged.maxDeleteCount) || DEFAULT_SETTINGS.maxDeleteCount);
   merged.maxDeletePercentage = Math.min(100, Math.max(1, Number(merged.maxDeletePercentage) || DEFAULT_SETTINGS.maxDeletePercentage));

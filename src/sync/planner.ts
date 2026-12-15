@@ -91,6 +91,10 @@ function decide(
     return op(path, "skip", "两边都未变化", false, local, remote, base);
   }
 
+  if (local && remote && sameContent(local, remote)) {
+    return op(path, "adopt", "本地和云端内容一致，更新同步基准", false, local, remote, base);
+  }
+
   if (localDeleted && !remoteChanged) {
     return settings.enableDeleteSync
       ? op(path, "delete-remote", "本地删除，云端未变化", true, local, remote, base)
