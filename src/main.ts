@@ -188,6 +188,11 @@ export default class AliyunSyncPlugin extends Plugin {
       callback: () => void this.runSync("manual", { preferLocalAll: true })
     });
     this.addCommand({
+      id: "aliyun-sync-rebuild-manifest",
+      name: "重建云端 manifest（全量扫描）",
+      callback: () => void this.runSync("manual", { rebuildManifest: true })
+    });
+    this.addCommand({
       id: "aliyun-sync-login",
       name: "用 refresh_token 连接阿里云盘",
       callback: () => void this.startAuth()

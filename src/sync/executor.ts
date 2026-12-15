@@ -3,7 +3,7 @@ import { isMarkdownPath, normalizeVaultPath } from "../lib/path";
 import { createConflictArchivePath, mergeMarkdown } from "./conflict";
 import { checkDeleteProtection, checkDownloadProtection } from "./deleteProtection";
 import { operationProgressLabel } from "./progress";
-import type { AliyunSyncSettings, LocalAdapter, RemoteAdapter, SyncOperation, SyncPlan, SyncProgress } from "../types";
+import type { AliyunSyncSettings, LocalAdapter, RemoteAdapter, RemoteChange, SyncOperation, SyncPlan, SyncProgress } from "../types";
 import { SyncJournal } from "./journal";
 import {
   createLocalChangedFailure,
@@ -19,6 +19,7 @@ export interface SyncExecutionResult {
   conflicts: number;
   messages: string[];
   verificationFailures: VerificationFailure[];
+  remoteChanges: RemoteChange[];
 }
 
 export class SyncExecutor {
@@ -51,7 +52,8 @@ export class SyncExecutor {
       failed: 0,
       conflicts: 0,
       messages: [],
-      verificationFailures: []
+      verificationFailures: [],
+      remoteChanges: []
     };
 
     const orderedOperations = ordered(plan.operations);
@@ -241,6 +243,7 @@ export class SyncExecutor {
       }
       case "mkdir-remote": {
         const remote = await this.remote.mkdir(operation.path);
+        result.remoteChanges.push({ kind: "upsert", path: operation.path, entry: remote });
         this.journal.markSynced(operation.path, operation.local, remote, undefined, settings.deviceId);
         break;
       }
@@ -262,6 +265,7 @@ export class SyncExecutor {
           `upload local path=${JSON.stringify(operation.path)} actualSize=${data.byteLength} actualHash=${actualLocalHash} planSize=${operation.local?.size ?? "none"} planHash=${operation.local?.hash ?? "none"} planMtime=${operation.local?.mtime ?? "none"}`
         );
         const remote = await this.remote.write(operation.path, data, { mtime: operation.local?.mtime ?? Date.now() });
+        result.remoteChanges.push({ kind: "upsert", path: operation.path, entry: remote });
         this.log(
           `upload remote path=${JSON.stringify(operation.path)} remoteSize=${remote.size} remoteHash=${remote.hash ?? "none"} remoteMtime=${remote.mtime} remoteId=${remote.remoteId ?? "none"}`
         );
@@ -289,6 +293,7 @@ export class SyncExecutor {
         break;
       case "delete-remote":
         await this.remote.delete(operation.path);
+        result.remoteChanges.push({ kind: "delete", path: operation.path });
         this.journal.markDeleted(operation.path);
         break;
       case "merge-markdown": {
@@ -303,6 +308,7 @@ export class SyncExecutor {
         await this.assertLocalUnchanged(operation);
         const local = await this.local.write(operation.path, data);
         const remote = await this.remote.write(operation.path, data, { mtime: local.mtime });
+        result.remoteChanges.push({ kind: "upsert", path: operation.path, entry: remote });
         this.journal.markSynced(operation.path, local, remote, merged.content, settings.deviceId);
         if (merged.conflicted) {
           result.conflicts++;

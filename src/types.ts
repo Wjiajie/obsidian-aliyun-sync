@@ -4,6 +4,7 @@ export type SyncTrigger = "manual";
 
 export interface SyncRunOptions {
   preferLocalAll?: boolean;
+  rebuildManifest?: boolean;
 }
 
 export interface AuthState {
@@ -105,6 +106,12 @@ export interface SyncProgress {
 
 export interface RemoteEntry extends SyncEntity {
   remoteId: string;
+}
+
+export interface RemoteChange {
+  kind: "upsert" | "delete";
+  path: string;
+  entry?: RemoteEntry;
 }
 
 export interface WriteMeta {

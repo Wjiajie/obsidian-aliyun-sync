@@ -182,6 +182,28 @@ iPhone
 
 这样可以避免编辑笔记时频繁请求阿里云盘接口，降低被限流的概率。多台设备之间也不是实时协同：另一台设备需要打开 Obsidian 并手动触发同步，才能拉取云端更新。
 
+## 云端 manifest 缓存
+
+云端同步根目录下会为每台设备保存一个独立索引文件：
+
+```text
+.obsidian-aliyun-sync/manifests/<deviceId>.json
+```
+
+每台设备只写自己的 manifest，记录自己同步过的路径、大小、mtime、hash、remoteId、更新时间以及删除标记（tombstone）。同步时会读取所有设备的 manifest 并按路径合并：
+
+- 同一路径取 `updatedAt` 最新的记录
+- 最新记录带删除标记时，该路径视为云端不存在
+- 每台设备只写自己的文件，避免多设备互相覆盖
+
+正常同步会直接使用合并后的 manifest 作为云端状态，不再递归列出所有云端目录。以下情况会自动回退到全量云端扫描并重建索引：
+
+- 还没有任何云端 manifest
+- manifest 读取失败、损坏或版本不兼容
+- 上传、删除、合并等操作前按路径核实云端状态，发现与 manifest 不一致
+
+也可以在命令面板执行 `重建云端 manifest（全量扫描）` 手动重建。没有文件变化且 manifest 正常时，本轮同步不会重写云端 manifest，减少额外请求。
+
 ## 多设备使用方式
 
 以两台设备为例：
@@ -248,7 +270,7 @@ iPhone
 - Markdown 三方合并使用的上一轮基准文本（base）保存在本地插件数据 `data.json` 的同步日志里。
 - 合并结果直接写回原文件；无法自动解决时，冲突标记写在同一个 Markdown 文件里。
 - 无法安全合并的二进制或冲突副本保存在云端 `.obsidian-aliyun-sync/conflicts/`，本地默认忽略该目录。
-- 云端同步元数据保存在 `.obsidian-aliyun-sync/meta.json`，也不会拉回本地。
+- 云端同步索引保存在 `.obsidian-aliyun-sync/manifests/<deviceId>.json`，也不会拉回本地。
 
 ## 下载校验与异常处理
 
